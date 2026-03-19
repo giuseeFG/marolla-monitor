@@ -1,0 +1,8 @@
+[
+  {"ParameterKey": "TelegramBotToken", "ParameterValue": "YOUR_BOT_TOKEN_FROM_BOTFATHER"},
+  {"ParameterKey": "TelegramChatId", "ParameterValue": "123456789"},
+  {"ParameterKey": "DoctorSurname", "ParameterValue": "COGNOME"},
+  {"ParameterKey": "DoctorType", "ParameterValue": "PLS"},
+  {"ParameterKey": "CheckIntervalMinutes", "ParameterValue": "15"},
+  {"ParameterKey": "ImageUri", "ParameterValue": "ACCOUNT_ID.dkr.ecr.eu-south-1.amazonaws.com/marolla-monitor:latest"}
+]

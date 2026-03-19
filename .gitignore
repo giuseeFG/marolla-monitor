@@ -1,0 +1,11 @@
+.history/
+.claude/
+.env
+.env.*
+params-update.json
+response.json
+__pycache__/
+*.pyc
+.Python
+.venv/
+venv/

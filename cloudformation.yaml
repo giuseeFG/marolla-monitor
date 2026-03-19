@@ -1,0 +1,194 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: 'Marolla Monitor - Automazione controllo disponibilità medico su salutelazio.it'
+
+Parameters:
+  TelegramBotToken:
+    Type: String
+    Description: Token del bot Telegram
+    NoEcho: true
+    MinLength: 10
+
+  TelegramChatId:
+    Type: String
+    Description: Chat ID Telegram per le notifiche
+    MinLength: 1
+
+  DoctorSurname:
+    Type: String
+    Description: Cognome del medico da monitorare
+    MinLength: 2
+
+  DoctorType:
+    Type: String
+    Description: Tipo di medico (PLS=Pediatra, MMG=Medicina Generale)
+    Default: PLS
+    AllowedValues:
+      - PLS
+      - MMG
+
+  CheckIntervalMinutes:
+    Type: Number
+    Description: Intervallo di controllo in minuti
+    Default: 15
+    MinValue: 5
+    MaxValue: 1440
+
+  ImageUri:
+    Type: String
+    Description: URI dell'immagine Docker su ECR
+    MinLength: 10
+
+Resources:
+  # IAM Role per Lambda
+  LambdaExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub '${AWS::StackName}-lambda-role'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: SSMParameterAccess
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - ssm:GetParameter
+                  - ssm:PutParameter
+                Resource: !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/marolla-monitor/*'
+        - PolicyName: SQSDeadLetterAccess
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - sqs:SendMessage
+                Resource: !GetAtt DeadLetterQueue.Arn
+
+  # SSM Parameter per salvare l'ultimo stato
+  LastStatusParameter:
+    Type: AWS::SSM::Parameter
+    Properties:
+      Name: '/marolla-monitor/last-status'
+      Type: String
+      Value: 'initial'
+      Description: 'Ultimo stato di disponibilità del medico'
+
+  # Lambda Function
+  MonitorLambdaFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub '${AWS::StackName}-monitor'
+      Description: 'Controlla disponibilità medico su salutelazio.it'
+      Code:
+        ImageUri: !Ref ImageUri
+      PackageType: Image
+      Role: !GetAtt LambdaExecutionRole.Arn
+      Timeout: 120
+      MemorySize: 2048
+      EphemeralStorage:
+        Size: 2048
+      Environment:
+        Variables:
+          DOCTOR_SURNAME: !Ref DoctorSurname
+          DOCTOR_TYPE: !Ref DoctorType
+          TELEGRAM_BOT_TOKEN: !Ref TelegramBotToken
+          TELEGRAM_CHAT_ID: !Ref TelegramChatId
+      DeadLetterConfig:
+        TargetArn: !GetAtt DeadLetterQueue.Arn
+
+  # SQS Dead Letter Queue per gestire errori
+  DeadLetterQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub '${AWS::StackName}-dlq'
+      MessageRetentionPeriod: 1209600  # 14 giorni
+
+  # EventBridge Rule per schedulare i controlli
+  ScheduleRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: !Sub '${AWS::StackName}-schedule'
+      Description: 'Trigger periodico per controllo medico'
+      ScheduleExpression: !Sub 'rate(${CheckIntervalMinutes} minutes)'
+      State: ENABLED
+      Targets:
+        - Arn: !GetAtt MonitorLambdaFunction.Arn
+          Id: 'MonitorLambdaTarget'
+
+  # Permesso per EventBridge di invocare Lambda
+  LambdaInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref MonitorLambdaFunction
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt ScheduleRule.Arn
+
+  # CloudWatch Log Group per Lambda
+  LambdaLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${AWS::StackName}-monitor'
+      RetentionInDays: 30
+
+  # CloudWatch Alarm per errori Lambda
+  LambdaErrorAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${AWS::StackName}-lambda-errors'
+      AlarmDescription: 'Alarm per errori della Lambda di monitoraggio'
+      MetricName: Errors
+      Namespace: AWS/Lambda
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref MonitorLambdaFunction
+      TreatMissingData: notBreaching
+
+Outputs:
+  LambdaFunctionName:
+    Description: 'Nome della Lambda function'
+    Value: !Ref MonitorLambdaFunction
+    Export:
+      Name: !Sub '${AWS::StackName}-lambda-name'
+
+  LambdaFunctionArn:
+    Description: 'ARN della Lambda function'
+    Value: !GetAtt MonitorLambdaFunction.Arn
+    Export:
+      Name: !Sub '${AWS::StackName}-lambda-arn'
+
+  ScheduleRuleName:
+    Description: 'Nome della regola EventBridge'
+    Value: !Ref ScheduleRule
+    Export:
+      Name: !Sub '${AWS::StackName}-schedule-rule'
+
+  SSMParameterName:
+    Description: 'Nome del parametro SSM per lo stato'
+    Value: !Ref LastStatusParameter
+    Export:
+      Name: !Sub '${AWS::StackName}-ssm-parameter'
+
+  DeadLetterQueueUrl:
+    Description: 'URL della Dead Letter Queue'
+    Value: !Ref DeadLetterQueue
+    Export:
+      Name: !Sub '${AWS::StackName}-dlq-url'
+
+  TestCommand:
+    Description: 'Comando per testare manualmente la Lambda'
+    Value: !Sub |
+      aws lambda invoke --function-name ${MonitorLambdaFunction} --region ${AWS::Region} response.json && cat response.json
