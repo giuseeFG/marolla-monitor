@@ -209,6 +209,7 @@ def send_telegram_notification(doctor_surname: str, previous_status: Optional[st
     Invia notifica Telegram
     """
     try:
+        logger.info("Invio Telegram -> chat_id=%s", telegram_chat_id)
         # Determina emoji in base al nuovo stato
         status_str = (current_status or "Sconosciuto").lower()
         if 'libera' in status_str:
@@ -249,12 +250,12 @@ def send_telegram_notification(doctor_surname: str, previous_status: Optional[st
             response_json = json.loads(response_data)
             
             if not response_json.get('ok', False):
-                logger.error(f"Errore Telegram API: {response_json}")
+                logger.error("Errore Telegram API (chat_id=%s): %s", telegram_chat_id, response_json)
             else:
-                logger.info("Messaggio Telegram inviato con successo")
+                logger.info("Messaggio Telegram inviato con successo (chat_id=%s)", telegram_chat_id)
                 
     except Exception as e:
-        logger.error(f"Errore nell'invio notifica Telegram: {e}")
+        logger.error("Errore nell'invio notifica Telegram (chat_id=%s): %s", telegram_chat_id, e)
 
 def get_current_timestamp() -> str:
     """

@@ -141,6 +141,7 @@ def send_telegram_notification(doctor_surname: str, previous_status: str,
     Invia notifica Telegram
     """
     try:
+        logger.info("Invio Telegram -> chat_id=%s", telegram_chat_id)
         emoji = '🟢' if 'libera' in current_status.lower() else '🔴'
         
         message = f"""
@@ -162,7 +163,7 @@ def send_telegram_notification(doctor_surname: str, previous_status: str,
         
         req = urllib.request.Request(url, data=data, method='POST')
         with urllib.request.urlopen(req, timeout=10):
-            logger.info("Notifica Telegram inviata")
+            logger.info("Notifica Telegram inviata (chat_id=%s)", telegram_chat_id)
             
     except Exception as e:
-        logger.error(f"Errore Telegram: {e}")
+        logger.error("Errore Telegram (chat_id=%s): %s", telegram_chat_id, e)

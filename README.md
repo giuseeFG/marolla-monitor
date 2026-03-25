@@ -60,6 +60,10 @@ Esempio di risposta:
 }
 ```
 
+### Verifica se sei in lista: `/status`
+
+Dopo il deploy dello stack, l’output CloudFormation **`TelegramWebhookUrl`** è l’endpoint HTTPS da registrare su Telegram con **`setWebhook`** (istruzioni in `GUIDA_ISCRIZIONE.md`). Poi, in chat col bot, **`/status`** risponde se il tuo `chat_id` è tra quelli in `TELEGRAM_CHAT_ID` (stessa lista degli alert). Comandi anche: `/start`, `/help`.
+
 ## 🚀 Quick Start
 
 ### 1. Configura il deployment

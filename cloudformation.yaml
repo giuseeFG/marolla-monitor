@@ -157,6 +157,146 @@ Resources:
           Value: !Ref MonitorLambdaFunction
       TreatMissingData: notBreaching
 
+  # --- Telegram: webhook per comandi /status e /start (stessa lista TELEGRAM_CHAT_ID del monitor) ---
+  WebhookLambdaRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub '${AWS::StackName}-webhook-role'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+
+  WebhookLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${AWS::StackName}-telegram-webhook'
+      RetentionInDays: 14
+
+  TelegramHttpApi:
+    Type: AWS::ApiGatewayV2::Api
+    Properties:
+      Name: !Sub '${AWS::StackName}-tg-webhook'
+      ProtocolType: HTTP
+      Description: Webhook Telegram per comandi /status
+
+  TelegramWebhookLambda:
+    Type: AWS::Lambda::Function
+    DependsOn:
+      - WebhookLogGroup
+    Properties:
+      FunctionName: !Sub '${AWS::StackName}-telegram-webhook'
+      Description: Risponde a /status confrontando chat id con TELEGRAM_CHAT_ID
+      Runtime: nodejs20.x
+      Handler: index.handler
+      Role: !GetAtt WebhookLambdaRole.Arn
+      Timeout: 10
+      MemorySize: 128
+      Environment:
+        Variables:
+          TELEGRAM_BOT_TOKEN: !Ref TelegramBotToken
+          TELEGRAM_CHAT_ID: !Ref TelegramChatId
+      Code:
+        ZipFile: |
+          'use strict';
+          const https = require('https');
+          function sendMessage(token, chatId, text) {
+            const payload = JSON.stringify({ chat_id: chatId, text: text, parse_mode: 'HTML' });
+            return new Promise(function(resolve, reject) {
+              const req = https.request({
+                hostname: 'api.telegram.org',
+                path: '/bot' + token + '/sendMessage',
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) }
+              }, function(res) { res.on('data', function() {}); res.on('end', resolve); });
+              req.on('error', reject);
+              req.write(payload);
+              req.end();
+            });
+          }
+          function normalizeCmd(text) {
+            if (!text) return '';
+            var first = text.trim().split(/\s+/)[0];
+            var at = first.indexOf('@');
+            if (at > 0) first = first.slice(0, at);
+            return first.toLowerCase();
+          }
+          exports.handler = async function(event) {
+            try {
+              var bodyStr = event.body || '{}';
+              if (event.isBase64Encoded) {
+                bodyStr = Buffer.from(bodyStr, 'base64').toString('utf8');
+              }
+              var payload = JSON.parse(bodyStr);
+              var msg = payload.message || payload.edited_message;
+              if (!msg || !msg.chat) {
+                return { statusCode: 200, headers: { 'Content-Type': 'application/json' }, body: '{}' };
+              }
+              var chatId = String(msg.chat.id);
+              var text = msg.text || '';
+              var cmd = normalizeCmd(text);
+              var token = process.env.TELEGRAM_BOT_TOKEN || '';
+              var raw = (process.env.TELEGRAM_CHAT_ID || '').replace(/\n/g, ',');
+              var allowed = raw.split(',').map(function(s) { return s.trim(); }).filter(Boolean);
+              if (cmd === '/start') {
+                await sendMessage(token, chatId,
+                  "Ciao! Usa <b>/status</b> per sapere se questo account riceve gli alert di Marolla Monitor.");
+              } else if (cmd === '/status' || cmd === 'status') {
+                var ok = allowed.indexOf(chatId) >= 0;
+                var reply = ok
+                  ? "✅ <b>Sei tra i destinatari</b> degli alert. Riceverai un messaggio quando lo stato del medico cambia."
+                  : "❌ <b>Questo account non è in lista.</b> Scrivi a chi gestisce il bot per aggiungere il tuo ID: <code>" + chatId + "</code>";
+                await sendMessage(token, chatId, reply);
+              } else if (cmd === '/help') {
+                await sendMessage(token, chatId,
+                  "Comandi: <b>/status</b> — verifica se ricevi gli alert; <b>/start</b> — messaggio di benvenuto.");
+              }
+            } catch (e) {
+              console.error(e);
+            }
+            return { statusCode: 200, headers: { 'Content-Type': 'application/json' }, body: '{}' };
+          };
+
+  TelegramWebhookIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref TelegramHttpApi
+      IntegrationType: AWS_PROXY
+      IntegrationMethod: POST
+      IntegrationUri: !Sub 'arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${TelegramWebhookLambda.Arn}/invocations'
+      PayloadFormatVersion: '2.0'
+
+  TelegramWebhookRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref TelegramHttpApi
+      RouteKey: 'POST /webhook'
+      Target: !Join
+        - /
+        - - integrations
+          - !Ref TelegramWebhookIntegration
+
+  TelegramWebhookStage:
+    Type: AWS::ApiGatewayV2::Stage
+    Properties:
+      ApiId: !Ref TelegramHttpApi
+      StageName: prod
+      AutoDeploy: true
+      Description: Produzione webhook Telegram
+
+  TelegramWebhookLambdaPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref TelegramWebhookLambda
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${TelegramHttpApi}/*/*/*
+
 Outputs:
   LambdaFunctionName:
     Description: 'Nome della Lambda function'
@@ -187,6 +327,12 @@ Outputs:
     Value: !Ref DeadLetterQueue
     Export:
       Name: !Sub '${AWS::StackName}-dlq-url'
+
+  TelegramWebhookUrl:
+    Description: 'URL HTTPS per setWebhook (POST /webhook su stage prod)'
+    Value: !Sub
+      - '${Base}/prod/webhook'
+      - Base: !GetAtt TelegramHttpApi.ApiEndpoint
 
   TestCommand:
     Description: 'Comando per testare manualmente la Lambda'
